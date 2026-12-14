@@ -174,31 +174,29 @@ impl FrameCodec {
                 let advanced = cursor.position();
                 bytes::Buf::advance(&mut self.in_buffer, advanced as _);
 
-                if let Some((_, len)) = &self.header {
-                    // Enforce frame size limit early. Compare in u64 before
-                    // narrowing so a length above usize::MAX can't wrap on
-                    // 32-bit/wasm32 targets and slip past the check.
-                    if *len > max_size as u64 {
-                        return Err(Error::Capacity(CapacityError::MessageTooLong {
-                            size: *len as usize,
-                            max_size,
-                        }));
-                    }
-                    let len = *len as usize;
-
-                    // Reserve full message length only once, even for multiple
-                    // loops or if WouldBlock errors cause multiple fn calls.
-                    self.in_buffer.reserve(len);
-                } else {
+                if self.header.is_none() {
                     self.in_buffer.reserve(FrameHeader::MAX_SIZE);
                 }
             }
 
             if let Some((_, len)) = &self.header {
+                // Enforce frame size limit on every entry (including retries
+                // after a previous MessageTooLong error). Compare in u64 before
+                // narrowing so a length above usize::MAX can't wrap on
+                // 32-bit/wasm32 targets and slip past the check.
+                if *len > max_size as u64 {
+                    return Err(Error::Capacity(CapacityError::MessageTooLong {
+                        size: *len as usize,
+                        max_size,
+                    }));
+                }
                 let len = *len as usize;
                 if len <= self.in_buffer.len() {
                     break self.in_buffer.split_to(len);
                 }
+                // Ensure enough spare capacity for the full frame payload so
+                // read_in always has capacity > in_buffer.len().
+                self.in_buffer.reserve(len - self.in_buffer.len());
             }
 
             // Not enough data in buffer.
