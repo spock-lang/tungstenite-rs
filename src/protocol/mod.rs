@@ -912,3 +912,65 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod max_frame_size_retry_tests {
+    use super::*;
+    use crate::error::CapacityError;
+    use crate::protocol::frame::coding::{Data, OpCode};
+    use crate::protocol::frame::Frame;
+    use std::io::Cursor;
+
+    #[test]
+    fn oversized_frame_does_not_bypass_max_frame_size_on_retry() {
+        let mut wire = Vec::new();
+        Frame::message(vec![b'A'; 32], OpCode::Data(Data::Binary), true)
+            .format(&mut wire)
+            .unwrap();
+
+        let cfg = WebSocketConfig::default().max_frame_size(Some(16));
+        let mut ws = WebSocket::from_raw_socket(Cursor::new(wire), Role::Client, Some(cfg));
+
+        let err1 = ws.read().unwrap_err();
+        assert!(matches!(
+            err1,
+            Error::Capacity(CapacityError::MessageTooLong { size: 32, max_size: 16 })
+        ));
+        let err2 = ws.read().unwrap_err();
+        assert!(
+            matches!(
+                err2,
+                Error::Capacity(CapacityError::MessageTooLong { size: 32, max_size: 16 })
+            ),
+            "expected MessageTooLong on retry, got: {err2:?}"
+        );
+    }
+
+    #[test]
+    fn oversized_frame_with_small_read_buffer_does_not_panic_on_retry() {
+        let mut wire = Vec::new();
+        Frame::message(vec![b'A'; 32], OpCode::Data(Data::Binary), true)
+            .format(&mut wire)
+            .unwrap();
+
+        let cfg = WebSocketConfig::default()
+            .read_buffer_size(8)
+            .max_frame_size(Some(8));
+        let mut ws = WebSocket::from_raw_socket(Cursor::new(wire), Role::Client, Some(cfg));
+
+        let err1 = ws.read().unwrap_err();
+        assert!(matches!(
+            err1,
+            Error::Capacity(CapacityError::MessageTooLong { size: 32, max_size: 8 })
+        ));
+        let err2 = ws.read().unwrap_err();
+        assert!(
+            matches!(
+                err2,
+                Error::Capacity(CapacityError::MessageTooLong { size: 32, max_size: 8 })
+            ),
+            "expected MessageTooLong on retry, got: {err2:?}"
+        );
+    }
+}
+
