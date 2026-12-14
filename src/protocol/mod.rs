@@ -912,3 +912,64 @@ mod tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod close_after_pending_pong_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::io::{self, Read, Write};
+    use std::rc::Rc;
+
+    #[derive(Clone)]
+    struct Duplex {
+        c2s: Rc<RefCell<VecDeque<u8>>>,
+        s2c: Rc<RefCell<VecDeque<u8>>>,
+        client: bool,
+    }
+    impl Read for Duplex {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let mut q = if self.client { self.s2c.borrow_mut() } else { self.c2s.borrow_mut() };
+            if q.is_empty() { return Err(io::Error::from(io::ErrorKind::WouldBlock)); }
+            let n = q.len().min(buf.len());
+            for b in &mut buf[..n] { *b = q.pop_front().unwrap(); }
+            Ok(n)
+        }
+    }
+    impl Write for Duplex {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            let mut q = if self.client { self.c2s.borrow_mut() } else { self.s2c.borrow_mut() };
+            q.extend(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> { Ok(()) }
+    }
+
+    #[test]
+    fn close_must_not_send_pending_pong_after_close_frame() {
+        let c2s = Rc::new(RefCell::new(VecDeque::new()));
+        let s2c = Rc::new(RefCell::new(VecDeque::new()));
+        let mut cli = WebSocket::from_raw_socket(
+            Duplex { c2s: c2s.clone(), s2c: s2c.clone(), client: true },
+            Role::Client,
+            None,
+        );
+        let mut srv = WebSocket::from_raw_socket(
+            Duplex { c2s, s2c, client: false },
+            Role::Server,
+            None,
+        );
+
+        cli.send(Message::Ping(b"hi".as_slice().into())).unwrap();
+        assert_eq!(srv.read().unwrap(), Message::Ping(b"hi".as_slice().into()));
+
+        srv.close(None).unwrap();
+
+        assert!(matches!(cli.read().unwrap(), Message::Close(None)));
+        match cli.read() {
+            Err(Error::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {}
+            other => panic!("unexpected frame/error after Close (RFC 6455 violation): {other:?}"),
+        }
+    }
+}
+
