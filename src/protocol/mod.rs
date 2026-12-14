@@ -601,7 +601,7 @@ impl WebSocketContext {
         if let WebSocketState::Active = self.state {
             self.state = WebSocketState::ClosedByUs;
             let frame = Frame::close(code);
-            self._write(stream, Some(frame))?;
+            self.set_additional(frame);
         }
         self.flush(stream)
     }
